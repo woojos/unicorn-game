@@ -15,33 +15,100 @@ function resize() {
 addEventListener('resize', resize);
 resize();
 
+// ---- Levels ----
+// A level is one entry in this table. The title-screen picker, the per-level
+// best scores and the in-game label all derive from the keys, so adding a
+// level is a new entry here and nothing else.
+const LEVELS = {
+  easy: {
+    label: 'Easy',
+    startSpeed: 260,          // scroll speed at the start of a run (px/s)
+    speedRamp: 3,             // extra px/s gained per second of play
+    starRate: 1.6,            // star spawns per second
+    stormRateBase: 0.35,      // storm spawns per second at the start of a run
+    stormRateGrowth: 1 / 180, // extra storm spawns per second, per second of play
+    stormSpeed: 1.1,          // storm drift relative to scroll speed
+  },
+  standard: {
+    label: 'Standard',
+    startSpeed: 260,
+    speedRamp: 6,
+    starRate: 1.6,
+    stormRateBase: 0.6,
+    stormRateGrowth: 1 / 60,
+    stormSpeed: 1.1,
+  },
+};
+const LEVEL_KEYS = Object.keys(LEVELS);
+
 // ---- Input ----
 const keys = {};
 let pointerY = null;
 addEventListener('keydown', e => {
   keys[e.key] = true;
   if ([' ', 'ArrowUp', 'ArrowDown'].includes(e.key)) e.preventDefault();
-  if (e.key === ' ' || e.key === 'Enter') startOrRestart();
+  const up = e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W';
+  const down = e.key === 'ArrowDown' || e.key === 's' || e.key === 'S';
+  const confirm = e.key === ' ' || e.key === 'Enter';
+  if (state === 'title') {
+    if (up) moveHighlight(-1);
+    if (down) moveHighlight(1);
+    if (confirm) startRun();
+  } else if (state === 'over' && confirm) {
+    startRun();
+  }
 });
 addEventListener('keyup', e => { keys[e.key] = false; });
-canvas.addEventListener('pointerdown', e => { pointerY = toGameY(e); startOrRestart(); });
+canvas.addEventListener('pointerdown', e => {
+  const x = toGameX(e), y = toGameY(e);
+  if (state === 'playing') { pointerY = y; return; }
+  if (state === 'title') {
+    // A tap only starts a run when it lands on one of the level rows.
+    const row = levelRows().find(r => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+    if (row) { pointerY = y; startRun(row.key); }
+    return;
+  }
+  // Game over: the small "change level" link goes back to the picker, a tap
+  // anywhere else retries the same level.
+  const box = changeLevelBox();
+  if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
+    pointerY = null; state = 'title'; return;
+  }
+  pointerY = y; startRun();
+});
 canvas.addEventListener('pointermove', e => { if (pointerY !== null) pointerY = toGameY(e); });
 addEventListener('pointerup', () => { pointerY = null; });
 function toGameY(e) { return e.clientY * (window.devicePixelRatio || 1) / scale; }
+function toGameX(e) { return e.clientX * (window.devicePixelRatio || 1) / scale; }
 
 // ---- State ----
 let state = 'title';   // title | playing | over
-let unicorn, clouds, stars, storms, sparkles, score, best, speed, time;
-best = Number(localStorage.getItem('unicornBest') || 0);
+let unicorn, clouds, stars, storms, sparkles, score, speed, time;
+
+function bestFor(key) { return Number(localStorage.getItem(`unicornBest.${key}`) || 0); }
+localStorage.removeItem('unicornBest'); // legacy shared best, deliberately dropped
+
+// Last played level is preselected on the title screen.
+let levelKey = localStorage.getItem('unicornLevel');
+if (!LEVELS[levelKey]) levelKey = 'standard';
 
 function reset() {
+  const lv = LEVELS[levelKey];
   unicorn = { x: 160, y: H / 2, vy: 0 };
   stars = []; storms = []; sparkles = [];
-  score = 0; speed = 260; time = 0;
+  score = 0; speed = lv.startSpeed; time = 0;
 }
 
-function startOrRestart() {
-  if (state !== 'playing') { reset(); state = 'playing'; }
+function startRun(key) {
+  if (LEVELS[key]) levelKey = key;
+  localStorage.setItem('unicornLevel', levelKey);
+  reset();
+  state = 'playing';
+}
+
+function moveHighlight(dir) {
+  const i = LEVEL_KEYS.indexOf(levelKey);
+  levelKey = LEVEL_KEYS[(i + dir + LEVEL_KEYS.length) % LEVEL_KEYS.length];
 }
 
 // Background clouds in three parallax layers
@@ -66,8 +133,9 @@ function update(dt) {
   sparkles = sparkles.filter(s => s.life > 0);
 
   if (state !== 'playing') return;
+  const lv = LEVELS[levelKey];
 
-  speed += 6 * dt; // slowly gets faster
+  speed += lv.speedRamp * dt; // slowly gets faster
 
   // Movement: keyboard or follow the finger/mouse
   let target = 0;
@@ -81,11 +149,11 @@ function update(dt) {
   sparkles.push({ x: unicorn.x - 40, y: unicorn.y + 8, vx: -speed * 0.6, vy: 0, life: 0.6, hue: (time * 300) % 360, r: 7 });
 
   // Spawn stars and storm clouds
-  if (Math.random() < dt * 1.6) stars.push({ x: W + 30, y: 50 + Math.random() * (H - 100) });
-  if (Math.random() < dt * (0.6 + time / 60)) storms.push({ x: W + 80, y: 60 + Math.random() * (H - 120), size: 45 + Math.random() * 25 });
+  if (Math.random() < dt * lv.starRate) stars.push({ x: W + 30, y: 50 + Math.random() * (H - 100) });
+  if (Math.random() < dt * (lv.stormRateBase + time * lv.stormRateGrowth)) storms.push({ x: W + 80, y: 60 + Math.random() * (H - 120), size: 45 + Math.random() * 25 });
 
   for (const s of stars) s.x -= speed * dt;
-  for (const s of storms) s.x -= speed * 1.1 * dt;
+  for (const s of storms) s.x -= speed * lv.stormSpeed * dt;
 
   // Collisions
   for (const s of stars) {
@@ -110,7 +178,7 @@ function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
 
 function gameOver() {
   state = 'over';
-  if (score > best) { best = Math.floor(score); localStorage.setItem('unicornBest', best); }
+  if (score > bestFor(levelKey)) localStorage.setItem(`unicornBest.${levelKey}`, Math.floor(score));
 }
 
 // ---- Drawing ----
@@ -206,6 +274,61 @@ function text(str, x, y, size, align = 'center') {
   ctx.fillText(str, x, y);
 }
 
+// Text without the outline, for content drawn on top of a light panel.
+function plain(str, x, y, size, align, color) {
+  ctx.font = `bold ${size}px "Trebuchet MS", sans-serif`;
+  ctx.textAlign = align;
+  ctx.fillStyle = color;
+  ctx.fillText(str, x, y);
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// Level rows on the title screen; also the tap targets for picking a level.
+function levelRows() {
+  const w = Math.min(420, W - 80), h = 54, gap = 14;
+  return LEVEL_KEYS.map((key, i) => ({ key, x: (W - w) / 2, y: H / 2 - 6 + i * (h + gap), w, h }));
+}
+
+function changeLevelBox() {
+  return { x: W / 2 - 95, y: H / 2 + 104, w: 190, h: 42 };
+}
+
+function drawTitle() {
+  text('Unicorn in the Clouds', W / 2, H / 2 - 120, 54);
+  text('Catch stars, dodge storm clouds', W / 2, H / 2 - 74, 24);
+  for (const row of levelRows()) {
+    const on = row.key === levelKey;
+    ctx.fillStyle = on ? '#ffffff' : 'rgba(255,255,255,0.4)';
+    roundRect(row.x, row.y, row.w, row.h, row.h / 2); ctx.fill();
+    if (on) { ctx.strokeStyle = '#6a4c93'; ctx.lineWidth = 3; ctx.stroke(); }
+    const color = on ? '#6a4c93' : 'rgba(88,66,120,0.85)';
+    plain(LEVELS[row.key].label, row.x + 26, row.y + row.h / 2 + 9, 26, 'left', color);
+    const best = bestFor(row.key);
+    if (best > 0) plain(`★ ${best}`, row.x + row.w - 26, row.y + row.h / 2 + 8, 22, 'right', color);
+  }
+  text('Tap a level to fly · Space flies the highlighted one', W / 2, H / 2 + 162, 22);
+}
+
+function drawOver() {
+  text('Oh no, a storm!', W / 2, H / 2 - 80, 54);
+  text(`Score ${Math.floor(score)}   Best ${bestFor(levelKey)} (${LEVELS[levelKey].label})`, W / 2, H / 2 - 20, 30);
+  text('Tap or press Space to fly again', W / 2, H / 2 + 46, 28);
+  const box = changeLevelBox();
+  plain('change level', W / 2, box.y + 27, 22, 'center', 'rgba(70,50,100,0.85)');
+  const tw = ctx.measureText('change level').width;
+  ctx.strokeStyle = 'rgba(70,50,100,0.85)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(W / 2 - tw / 2, box.y + 36); ctx.lineTo(W / 2 + tw / 2, box.y + 36); ctx.stroke();
+}
+
 function draw() {
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   const sky = ctx.createLinearGradient(0, 0, 0, H);
@@ -225,16 +348,12 @@ function draw() {
   for (const c of clouds) if (c.layer === 2) drawCloud(c.x, c.y, c.size, layerColor[2]);
 
   if (state === 'playing') {
+    text(LEVELS[levelKey].label, 20, 44, 26, "left");
     text(`Score ${Math.floor(score)}`, W - 20, 44, 30, "right");
   } else if (state === 'title') {
-    text('Unicorn in the Clouds', W / 2, H / 2 - 60, 54);
-    text('Up/Down or W/S to fly, or drag on the screen', W / 2, H / 2, 24);
-    text('Catch stars, dodge storm clouds', W / 2, H / 2 + 36, 24);
-    text('Press Space or tap to start', W / 2, H / 2 + 96, 30);
+    drawTitle();
   } else {
-    text('Oh no, a storm!', W / 2, H / 2 - 50, 54);
-    text(`Score ${Math.floor(score)}   Best ${best}`, W / 2, H / 2 + 10, 32);
-    text('Press Space or tap to fly again', W / 2, H / 2 + 70, 28);
+    drawOver();
   }
 }
 
